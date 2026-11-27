@@ -85,7 +85,7 @@ metadata probes. The initial incomplete run can receive one additional verified
 pass while establishing the availability baseline. At cutoff, the JSON includes
 `unresolved_targets` for the probed range and monthly empty selections;
 historical declared absences remain in the separate `unavailable` counter;
-exit 1 remains a systemd failure. A pass whose only gaps are entries of
+exit 1 remains a systemd failure. A pass whose only gaps are exact identities of
 `config/unavailable.json` exits 0 with `declared_unavailable_days`. Container, schema and non-publication errors
 fail immediately. An in-flight download finishes normally; no polling replay
 starts at or after 14:00. A manual start or persistent timer catch-up at or after

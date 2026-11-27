@@ -215,8 +215,11 @@ not-started count semantics apply. SIGKILL cannot produce a process summary.
 ## Declared absences settle the day (operator 2026-11-27)
 
 A pass whose only gaps are declared absences is complete: `missing` is zero, the
-cursor is not blocked, and every settled but incomplete day is the date of an entry
-in `config/unavailable.json`, the sole declaration source. The host returns
+cursor is not blocked, no monthly gap is unavailable, and a dry-run re-plan of the
+settled but incomplete days finds exactly `unavailable` unpublished identities,
+each an exact (symbol, type, interval, date) of `config/unavailable.json`, the sole
+declaration source. Any other unavailable stays exit 1; the unit gets no
+SuccessExitStatus. The host returns
 `outcome=complete`, exit 0, keeps the `unavailable` counter and lists
 `declared_unavailable_days`; it stops polling. Any other gap still polls and fails
 at the deadline. The 14:00 UTC deadline and the 15-minute poll are LIMITS (alarm

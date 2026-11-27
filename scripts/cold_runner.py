@@ -56,6 +56,7 @@ class CycleState:
     child: object = None
     plan: dict | None = None
     seen: set = field(default_factory=set)
+    declared: list | None = None
 
     def download(self, command):
         self.child = subprocess.run(command, capture_output=True, check=False)
@@ -73,6 +74,7 @@ class CycleState:
                   for key in ('written', 'skipped', 'records')}
         # Publish counts and last-pass metadata together, never partial totals.
         self.payload = dict(payload, written=totals['written'], attempt_totals=totals)
+        self.declared = declared_only(self.payload, command)
 
     def finish(self, command):
         if self.payload is not None:
@@ -91,22 +93,30 @@ def declared_absences():
             for entry in json.loads(ABSENCES_FILE.read_text())}
 
 
-def declared_only(payload):
-    """Days whose only gaps config/unavailable.json declares; None if anything else is open.
+def declared_only(payload, command):
+    """Days whose every unavailable item is an exact config/unavailable.json identity.
 
-    The pinned image counts `unavailable` from its own copy of the same file
-    (deploy/cold.json image_source_sha); the host cross-checks each settled but
-    incomplete day against its approved copy, the sole declaration source."""
+    The pinned image classifies with its own copy; the host re-plans those days
+    and accepts only identities in its approved copy, the sole declaration source."""
     if (payload['outcome'] != 'incomplete' or payload['missing'] or not payload.get('unavailable')
-            or payload.get('cursor_blocked')):
+            or payload.get('cursor_blocked')
+            or any(gap['status'] == 'unavailable' for gap in payload.get('monthly_gaps', []))):
         return None
-    days = set(payload.get('settled_days', [])) - set(payload.get('complete_days', []))
-    declared = {identity[-1] for identity in declared_absences()}
-    return sorted(days) if days and days <= declared else None
-
-
-def pending(payload):
-    return payload['outcome'] == 'incomplete' and declared_only(payload) is None
+    days = sorted(set(payload.get('settled_days', [])) - set(payload.get('complete_days', [])))
+    if not days:
+        return None
+    probe = command[:command.index('/app/src/backfill_cursor.py')] + [
+        '/app/src/backfill.py', '--start-date', days[0], '--end-date', days[-1],
+        '--funding-start', '2026-05-01', '--dry-run']
+    checked = subprocess.run(probe, capture_output=True, check=False)
+    sys.stderr.buffer.write(checked.stderr)
+    if checked.returncode:
+        return None
+    plan = json.loads(checked.stdout)
+    Draft202012Validator(PLAN).validate(plan)
+    gaps = {tuple(item[key] for key in ABSENCE_ID) for item in plan['files']
+            if item['source'] is None and item['date'] in days}
+    return days if gaps <= declared_absences() and len(gaps) == payload['unavailable'] else None
 
 
 # LIMIT: operator deadline (2026-11-14) bounding how long a still-missing D-1 is
@@ -127,7 +137,7 @@ def run_daily(command, *, now=None, sleep=time.sleep):
         state.download(command)
         # Persistent timer catch-up still attempts D-1 once, without polling.
         while (started < deadline and state.payload is not None
-               and pending(state.payload)):
+               and state.payload['outcome'] == 'incomplete' and not state.declared):
             probe = command[:command.index('/app/src/backfill_cursor.py')] + [
                 '/app/src/backfill.py', '--start-date', min(state.payload.get('cursor', end), end),
                 '--end-date', end, '--funding-start', '2026-05-01', '--dry-run']
@@ -147,16 +157,15 @@ def run_daily(command, *, now=None, sleep=time.sleep):
             if available - state.seen:
                 sys.stderr.buffer.write(state.child.stderr)
                 state.download(command)
-                if not pending(state.payload):
+                if state.payload['outcome'] != 'incomplete' or state.declared:
                     break
             state.seen = available
             remaining = (deadline - now()).total_seconds()
             if remaining > 0:
                 sleep(min(POLL_SECONDS, remaining))
-        days = declared_only(state.payload) if state.payload else None
-        if days:
+        if state.declared:
             # Declared holes are settled, not failures; the counter stays visible.
-            state.payload.update(outcome='complete', declared_unavailable_days=days)
+            state.payload.update(outcome='complete', declared_unavailable_days=state.declared)
         elif state.plan is not None and state.payload['outcome'] == 'incomplete':
             absences = declared_absences()
             state.payload['unresolved_targets'] = sorted(

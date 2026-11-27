@@ -525,39 +525,56 @@ def test_launch_failure_reports_not_started(host, capsys, monkeypatch):
     assert code == 1 and record['counts_status'] == 'not_started'
 
 
-def declared_summary(day, missing=0):
+def declared_summary(missing=0):
     return dict(timezone='UTC', outcome='incomplete', written=20, skipped=12, records=51000,
                 missing=missing, unavailable=2, cursor='2026-11-27',
-                settled_days=[day, '2026-11-26'], complete_days=['2026-11-26'])
+                settled_days=['2026-10-08', '2026-11-26'], complete_days=['2026-11-26'])
 
 
-@pytest.mark.parametrize('day,missing,hour,code', [
-    ('2026-10-08', 0, 6, 0), ('2026-10-09', 0, 15, 1), ('2026-10-08', 1, 15, 1)])
-def test_only_declared_absences_settle_the_daily_run(monkeypatch, day, missing, hour, code):
-    # 2026-10-08 bookDepth is in config/unavailable.json; 2026-10-09 is not.
-    from datetime import datetime, timezone
-    from scripts import cold_runner
-    summary = declared_summary(day, missing)
-    commands = []
+def declared_execute(commands, gap_type='bookDepth', missing=0):
+    # config/unavailable.json declares BTCUSDT and ETHUSDT bookDepth 2026-10-08 only.
+    plan = dict(timezone='UTC', start='2026-10-08', end='2026-10-08', days=1, archives=2,
+        archive_bytes=2, missing=2, files=[dict(symbol=symbol, type=kind, interval=None,
+            date='2026-10-08', target=symbol + kind, source=None if kind == gap_type else 'zip',
+            bytes=None if kind == gap_type else 1,
+            status='unpublished' if kind == gap_type else 'available')
+            for symbol in ('BTCUSDT', 'ETHUSDT') for kind in ('bookDepth', 'metrics')])
     def execute(command, **kwargs):
         commands.append(command)
-        return SimpleNamespace(stdout=json.dumps(summary), stderr=b'', returncode=1)
-    monkeypatch.setattr(cold_runner.subprocess, 'run', execute)
+        probe = '--dry-run' in command
+        return SimpleNamespace(stdout=json.dumps(plan if probe else declared_summary(missing)),
+                               stderr=b'', returncode=0 if probe else 1)
+    return execute
+
+
+@pytest.mark.parametrize('gap_type,missing,code,calls', [
+    ('bookDepth', 0, 0, 2), ('metrics', 0, 1, 2), ('bookDepth', 1, 1, 1)])
+def test_only_declared_identities_settle_the_daily_run(monkeypatch, gap_type, missing, code, calls):
+    from datetime import datetime, timezone
+    from scripts import cold_runner
+    commands = []
+    monkeypatch.setattr(cold_runner.subprocess, 'run', declared_execute(commands, gap_type, missing))
     def no_sleep(seconds):
         pytest.fail('A settled or late run must not poll')
+    hour = 6 if code == 0 else 15
     result = cold_runner.run_daily(['docker', '/app/src/backfill_cursor.py'],
         now=lambda: datetime(2026, 11, 27, hour, 30, tzinfo=timezone.utc), sleep=no_sleep)
     record = json.loads(result.stdout)
-    assert len(commands) == 1 and result.returncode == code
+    assert len(commands) == calls and result.returncode == code
     assert record['outcome'] == ('complete' if code == 0 else 'incomplete')
     assert record['unavailable'] == 2
     assert record.get('declared_unavailable_days') == (['2026-10-08'] if code == 0 else None)
+    if calls == 2:
+        probe = commands[1]
+        assert probe[probe.index('--start-date') + 1] == '2026-10-08'
+        assert probe[probe.index('--end-date') + 1] == '2026-10-08'
 
 
 def test_declared_absences_exit_zero_through_host_cli(host, capsys, monkeypatch):
-    summary = declared_summary('2026-10-08')
-    code, record, calls = invoke(host, 'run', capsys, monkeypatch, result=SimpleNamespace(
-        stdout=json.dumps(summary), stderr=b'', returncode=1))
-    assert code == 0 and len(calls) == 1
+    calls = []
+    execute = declared_execute(calls)
+    code, record, _ = invoke(host, 'run', capsys, monkeypatch,
+                             result=lambda command, kwargs: execute(command))
+    assert code == 0 and len(calls) == 2
     assert record['outcome'] == 'complete' and record['counts_status'] == 'reported'
     assert record['unavailable'] == 2 and record['declared_unavailable_days'] == ['2026-10-08']
