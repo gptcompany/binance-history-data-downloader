@@ -31,6 +31,7 @@ RESULT = {'type': 'object', 'additionalProperties': False,
 RESULT['properties']['final_state_status'] = {'enum': ['unknown']}
 RESULT['properties']['phase'] = {'enum': ['cursor']}
 RESULT['properties']['unresolved_targets'] = DATES
+RESULT['properties']['declared_unavailable_days'] = DATES
 RESULT['properties']['attempt_totals'] = {
     'type': 'object', 'additionalProperties': False,
     'required': ['written', 'skipped', 'records'],
@@ -90,18 +91,43 @@ def declared_absences():
             for entry in json.loads(ABSENCES_FILE.read_text())}
 
 
+def declared_only(payload):
+    """Days whose only gaps config/unavailable.json declares; None if anything else is open.
+
+    The pinned image counts `unavailable` from its own copy of the same file
+    (deploy/cold.json image_source_sha); the host cross-checks each settled but
+    incomplete day against its approved copy, the sole declaration source."""
+    if (payload['outcome'] != 'incomplete' or payload['missing'] or not payload.get('unavailable')
+            or payload.get('cursor_blocked')):
+        return None
+    days = set(payload.get('settled_days', [])) - set(payload.get('complete_days', []))
+    declared = {identity[-1] for identity in declared_absences()}
+    return sorted(days) if days and days <= declared else None
+
+
+def pending(payload):
+    return payload['outcome'] == 'incomplete' and declared_only(payload) is None
+
+
+# LIMIT: operator deadline (2026-11-14) bounding how long a still-missing D-1 is
+# polled before it alarms; observed publication on 2026-11-13 ended 07:59 UTC.
+DEADLINE_HOUR = 14
+# LIMIT: metadata request rate towards data.binance.vision (HEAD + CHECKSUM per pass).
+POLL_SECONDS = 900
+
+
 def run_daily(command, *, now=None, sleep=time.sleep):
     """Poll HEAD metadata with a single cycle state finalized on every exit."""
     now = now or (lambda: datetime.now(timezone.utc))
     started = now()
-    deadline = started.replace(hour=14, minute=0, second=0, microsecond=0)
+    deadline = started.replace(hour=DEADLINE_HOUR, minute=0, second=0, microsecond=0)
     end = (started.date() - timedelta(days=1)).isoformat()
     state = CycleState()
     try:
         state.download(command)
         # Persistent timer catch-up still attempts D-1 once, without polling.
         while (started < deadline and state.payload is not None
-               and state.payload['outcome'] == 'incomplete'):
+               and pending(state.payload)):
             probe = command[:command.index('/app/src/backfill_cursor.py')] + [
                 '/app/src/backfill.py', '--start-date', min(state.payload.get('cursor', end), end),
                 '--end-date', end, '--funding-start', '2026-05-01', '--dry-run']
@@ -121,20 +147,24 @@ def run_daily(command, *, now=None, sleep=time.sleep):
             if available - state.seen:
                 sys.stderr.buffer.write(state.child.stderr)
                 state.download(command)
-                if state.payload['outcome'] != 'incomplete':
+                if not pending(state.payload):
                     break
             state.seen = available
             remaining = (deadline - now()).total_seconds()
             if remaining > 0:
-                sleep(min(900, remaining))
-        if state.plan is not None and state.payload['outcome'] == 'incomplete':
+                sleep(min(POLL_SECONDS, remaining))
+        days = declared_only(state.payload) if state.payload else None
+        if days:
+            # Declared holes are settled, not failures; the counter stays visible.
+            state.payload.update(outcome='complete', declared_unavailable_days=days)
+        elif state.plan is not None and state.payload['outcome'] == 'incomplete':
             absences = declared_absences()
             state.payload['unresolved_targets'] = sorted(
                 {item['target'] for item in state.plan['files']
                  if item['source'] is None and tuple(item[key] for key in ABSENCE_ID) not in absences}
                 | {item['target'] for item in state.payload.get('monthly_gaps', [])
                    if item['status'] == 'missing'})
-            state.payload['error'] = 'Publication deadline 14:00 UTC exceeded'
+            state.payload['error'] = f'Publication deadline {DEADLINE_HOUR:02d}:00 UTC exceeded'
     except (Exception, KeyboardInterrupt) as error:
         if state.payload is None:
             raise

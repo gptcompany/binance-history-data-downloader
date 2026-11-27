@@ -190,8 +190,8 @@ cannot contaminate the approved-source drift comparison. Only backfill accepts
 ## Late daily starts and invocation counts (operator 2026-11-14)
 
 A start at or after the 14:00 UTC publication deadline still executes the existing
-D-1 cursor once, then returns without polling or replay. Incomplete remains exit 1,
-including the declared October 8 bookDepth absences. The deadline limits polling
+D-1 cursor once, then returns without polling or replay. Incomplete remains exit 1.
+The deadline limits polling
 replays, not the first attempt after a manual start or persistent timer catch-up.
 
 Across polling passes, `written` is cumulative while `skipped` and `records` retain
@@ -210,3 +210,14 @@ confirmed; missing/unavailable and last-pass counts remain the last validated
 observations, while `attempt_totals` retains all validated attempts. Probe error
 JSON contributes no counts. Before any validated pass, existing unknown or
 not-started count semantics apply. SIGKILL cannot produce a process summary.
+
+
+## Declared absences settle the day (operator 2026-11-27)
+
+A pass whose only gaps are declared absences is complete: `missing` is zero, the
+cursor is not blocked, and every settled but incomplete day is the date of an entry
+in `config/unavailable.json`, the sole declaration source. The host returns
+`outcome=complete`, exit 0, keeps the `unavailable` counter and lists
+`declared_unavailable_days`; it stops polling. Any other gap still polls and fails
+at the deadline. The 14:00 UTC deadline and the 15-minute poll are LIMITS (alarm
+latency and request rate towards data.binance.vision), not derived parameters.
