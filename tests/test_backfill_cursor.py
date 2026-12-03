@@ -1,5 +1,5 @@
 """UTC progress must distinguish acknowledged upstream absence from new gaps."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 
@@ -7,6 +7,7 @@ from jsonschema import Draft202012Validator
 import pytest
 
 CONFIG = Path(__file__).parents[1] / 'config/unavailable.json'
+NOW = datetime(2026, 12, 3, 3, 30, tzinfo=timezone.utc)
 
 
 def entry(symbol='BTCUSDT'):
@@ -19,12 +20,12 @@ def test_known_absences_settle_without_completing_or_failing(tmp_path):
     from backfill import make_plan
     from backfill_cursor import classify_unavailable
     from backfill_executor import execute_plan
-    plan = make_plan(date(2026, 10, 8), date(2026, 10, 9), ('BTCUSDT', 'ETHUSDT'),
+    plan = make_plan(date(2026, 10, 8), date(2026, 10, 8), ('BTCUSDT', 'ETHUSDT'),
                      ('bookDepth',), ('1m',), head=lambda key: None, today=date(2026, 11, 10))
     classify_unavailable(plan, [entry(), entry('ETHUSDT')])
     result = execute_plan(plan, tmp_path)
     assert result['missing'] == 0 and result['unavailable'] == 2
-    assert result['not_yet_published'] == 2
+    assert result['not_yet_published'] == 0
     assert result['complete_days'] == []
     assert result['settled_days'] == ['2026-10-08']
     assert result['outcome'] == 'complete'
@@ -34,35 +35,35 @@ def published_on(*published):
     return lambda key: 7 if any(part in key for part in published) else None
 
 
-def test_day_after_latest_upstream_publication_is_awaited_not_missing(tmp_path):
+def stamped(day, hours):
+    """Last-Modified `hours` after `day` closes, for that day's archives only."""
+    closes = datetime.combine(date.fromisoformat(day) + timedelta(days=1), datetime.min.time(),
+                              timezone.utc)
+    return lambda key: closes + timedelta(hours=hours) if day in key else None
+
+
+@pytest.mark.parametrize('hours, status', [(8, 'not_yet_published'), (2, 'unpublished')])
+def test_wait_is_bounded_by_observed_publication_delay(tmp_path, hours, status):
     from backfill import make_plan
-    from backfill_cursor import classify_unavailable
+    from backfill_cursor import await_publication, classify_unavailable
     from backfill_executor import execute_plan
     plan = make_plan(date(2026, 12, 2), date(2026, 12, 2), ('BTCUSDT', 'ETHUSDT'),
                      ('bookDepth', 'metrics'), ('1m',), head=published_on(),
                      today=date(2026, 12, 3))
     classify_unavailable(plan, [])
-    assert {item['status'] for item in plan['files']} == {'not_yet_published'}
+    lag = await_publication(plan, date(2026, 12, 1), stamped('2026-12-01', hours), NOW)
+    assert lag == {'reference': '2026-12-01', 'seconds': hours * 3600}
+    assert {item['status'] for item in plan['files']} == {status}
     result = execute_plan(plan, tmp_path)
-    assert result['missing'] == 0 and result['not_yet_published'] == 4
-    assert result['settled_days'] == [] and result['outcome'] == 'complete'
-
-
-def test_publication_frontier_comes_from_upstream_archives():
-    from backfill import make_plan
-    from backfill_cursor import classify_unavailable
-    plan = make_plan(date(2026, 12, 1), date(2026, 12, 2), ('BTCUSDT',),
-                     ('bookDepth', 'metrics'), ('1m',), head=published_on('2026-12-01'),
-                     today=date(2026, 12, 3))
-    classify_unavailable(plan, [])
-    assert {(item['date'], item['status']) for item in plan['files']} == {
-        ('2026-12-01', 'available'), ('2026-12-02', 'not_yet_published')}
-    assert plan['missing'] == 0 and plan['not_yet_published'] == 2
+    assert result['missing'] == (4 if status == 'unpublished' else 0)
+    assert result['not_yet_published'] == (4 if status == 'not_yet_published' else 0)
+    assert result['settled_days'] == []
+    assert result['outcome'] == ('complete' if hours == 8 else 'incomplete')
 
 
 def test_undeclared_gap_on_published_day_still_fails(tmp_path):
     from backfill import make_plan
-    from backfill_cursor import classify_unavailable
+    from backfill_cursor import await_publication, classify_unavailable
     from backfill_executor import execute_plan
     gap = 'bookDepth-2026-12-01'
     head = published_on('2026-12-01', '2026-12-02')
@@ -70,6 +71,7 @@ def test_undeclared_gap_on_published_day_still_fails(tmp_path):
                      ('bookDepth', 'metrics'), ('1m',),
                      head=lambda key: None if gap in key else head(key), today=date(2026, 12, 3))
     classify_unavailable(plan, [entry()])
+    await_publication(plan, date(2026, 11, 30), stamped('2026-11-30', 8), NOW)
     assert [item['status'] for item in plan['files'] if gap in item['target']] == ['unpublished']
     assert plan['missing'] == 1 and plan['not_yet_published'] == 0
     absent = dict(plan, files=[item for item in plan['files'] if item['source'] is None])
@@ -181,6 +183,7 @@ def test_late_publication_is_recovered_after_cursor_passed_absence(tmp_path, mon
     inventory = tmp_path / 'unavailable.json'
     inventory.write_text(json.dumps([entry()]))
     monkeypatch.setattr(cursor, 'UNAVAILABLE', inventory, raising=False)
+    monkeypatch.setattr(cursor, 'last_modified', stamped('2026-10-08', 8), raising=False)
     argv = ['--initial-date', '2026-10-08', '--data-root', str(tmp_path / 'data')]
     assert cursor.main(argv, today=date(2026, 10, 9)) == 0
     first = json.loads(capsys.readouterr().out)
@@ -240,3 +243,71 @@ def test_cursor_persistence_failure_preserves_published_counts(tmp_path, monkeyp
     record = json.loads(lines[0])
     assert record['written'] == 2 and record['skipped'] == 3 and record['records'] == 5
     assert record['outcome'] == 'failed' and record['phase'] == 'cursor'
+
+
+def run_daily(tmp_path, monkeypatch, capsys, today, now, modified):
+    """Run the cursor from 2026-12-02 on BTCUSDT bookDepth with nothing published."""
+    import backfill_cursor as cursor
+    make_plan = cursor.make_plan
+    monkeypatch.setattr(cursor, 'make_plan', lambda start, end, *args, **kwargs: make_plan(
+        start, end, ('BTCUSDT',), ('bookDepth',), ('1m',), head=lambda key: None,
+        today=kwargs['today']))
+    inventory = tmp_path / 'unavailable.json'
+    inventory.write_text('[]')
+    monkeypatch.setattr(cursor, 'UNAVAILABLE', inventory, raising=False)
+    monkeypatch.setattr(cursor, 'last_modified', modified, raising=False)
+    monkeypatch.setattr(cursor, 'utc_now', lambda: now, raising=False)
+    code = cursor.main(['--initial-date', '2026-12-02', '--data-root', str(tmp_path / 'data')],
+                       today=today)
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_unpublished_closed_day_inside_observed_delay_passes(tmp_path, monkeypatch, capsys):
+    from scripts.cold_runner import RESULT
+    code, result = run_daily(tmp_path, monkeypatch, capsys, date(2026, 12, 3), NOW,
+                             stamped('2026-12-01', 8))
+    Draft202012Validator(RESULT).validate(result)
+    assert code == 0 and result['outcome'] == 'complete'
+    assert result['missing'] == 0 and result['not_yet_published'] == 1
+    assert result['cursor'] == '2026-12-02'
+    assert result['publication_lag'] == {'reference': '2026-12-01', 'seconds': 8 * 3600}
+
+
+def test_no_published_reference_archive_fails(tmp_path, monkeypatch, capsys):
+    code, result = run_daily(tmp_path, monkeypatch, capsys, date(2026, 12, 3), NOW,
+                             lambda key: None)
+    assert code == 1 and result['outcome'] == 'failed' and result['written'] == 0
+    assert '2026-12-01' in result['error']
+
+
+def test_stale_frontier_turns_overdue_days_into_missing(tmp_path, monkeypatch, capsys):
+    code, result = run_daily(tmp_path, monkeypatch, capsys, date(2026, 12, 7),
+                             NOW + timedelta(days=4), stamped('2026-12-01', 8))
+    assert code == 1 and result['outcome'] == 'incomplete'
+    assert result['missing'] == 4 and result['not_yet_published'] == 1
+    assert result['cursor'] == '2026-12-02'
+
+
+def test_network_error_on_publication_probe_fails(tmp_path, monkeypatch, capsys):
+    from urllib.error import URLError
+    def offline(key):
+        raise URLError('fixture DNS failure')
+    code, result = run_daily(tmp_path, monkeypatch, capsys, date(2026, 12, 3), NOW, offline)
+    assert code == 1 and result['outcome'] == 'failed'
+    assert 'fixture DNS failure' in result['error']
+
+
+@pytest.mark.parametrize('failure', ['offline', 503])
+def test_last_modified_maps_only_404_to_unpublished(monkeypatch, failure):
+    from urllib.error import HTTPError, URLError
+    import backfill_cursor as cursor
+    def urlopen(*args, **kwargs):
+        if failure == 'offline':
+            raise URLError('fixture DNS failure')
+        raise HTTPError('https://data.binance.vision/', failure, 'down', {}, None)
+    monkeypatch.setattr(cursor, 'urlopen', urlopen, raising=False)
+    with pytest.raises(URLError):
+        cursor.last_modified('daily/metrics/BTCUSDT/BTCUSDT-metrics-2026-12-01.zip')
+    monkeypatch.setattr(cursor, 'urlopen', lambda *args, **kwargs: (_ for _ in ()).throw(
+        HTTPError('https://data.binance.vision/', 404, 'absent', {}, None)))
+    assert cursor.last_modified('daily/metrics/BTCUSDT/BTCUSDT-metrics-2026-12-01.zip') is None
