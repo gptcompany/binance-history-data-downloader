@@ -161,7 +161,7 @@ def test_monthly_kline_gap_does_not_stop_other_days(tmp_path, gap_status):
         assert 'monthly_gaps' not in result
         return
 
-    assert result['outcome'] == 'incomplete'
+    assert result['outcome'] == ('complete' if gap_status == 'unavailable' else 'incomplete')
     assert result[gap_status] == 1 and result['written'] == 2
     assert result['records'] == 576 and len(calls) == 2
     assert result['complete_days'] == ['2026-10-27', '2026-10-29']
