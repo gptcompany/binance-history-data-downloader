@@ -16,12 +16,14 @@ DATE = {'type': 'string', 'format': 'date'}
 ABSENCES = {'type': 'array', 'uniqueItems': True, 'items': {
     'type': 'object', 'additionalProperties': False,
     'required': ['symbol', 'type', 'date', 'source', 'checked_at'], 'properties': {
-        'symbol': {'enum': list(SYMBOLS)}, 'type': {'enum': ['bookDepth', 'klines']},
+        'symbol': {'enum': list(SYMBOLS)},
+        'type': {'enum': ['bookDepth', 'klines', 'markPriceKlines']},
         'interval': {'enum': list(INTERVALS)},
         'date': DATE, 'checked_at': DATE, 'source': {'type': 'string', 'format': 'uri'}},
-    'if': {'properties': {'type': {'const': 'klines'}}},
+    'if': {'properties': {'type': {'enum': ['klines', 'markPriceKlines']}}},
     'then': {'required': ['interval']},
     'else': {'not': {'required': ['interval']}}}}
+UNAVAILABLE = Path(__file__).parents[1] / 'config/unavailable.json'
 CURSOR = {'type': 'object', 'additionalProperties': False,
           'required': ['timezone', 'next_date'],
           'properties': {'timezone': {'const': 'UTC'}, 'next_date': DATE}}
@@ -43,8 +45,17 @@ def classify_unavailable(plan, entries):
     for item in plan['files']:
         if item['source'] is None and tuple(item[key] for key in ABSENCE_ID) in known:
             item['status'] = 'unavailable'
-    plan['missing'] = sum(item['status'] == 'unpublished' for item in plan['files'])
-    plan['unavailable'] = sum(item['status'] == 'unavailable' for item in plan['files'])
+    # Binance publishes a closed day later; absence after its newest observed archive is
+    # awaited, while absence on or before it is a gap.
+    frontier = max((item['date'] for item in plan['files']
+                    if item['type'] != 'fundingRate' and item['source'] is not None), default='')
+    for item in plan['files']:
+        if (item['status'] == 'unpublished' and item['type'] != 'fundingRate'
+                and item['date'] > frontier):
+            item['status'] = 'not_yet_published'
+    for count, status in (('missing', 'unpublished'), ('unavailable', 'unavailable'),
+                          ('not_yet_published', 'not_yet_published')):
+        plan[count] = sum(item['status'] == status for item in plan['files'])
 
 
 def run_cursor(data_root, initial, today, execute):
@@ -97,7 +108,7 @@ def main(argv=None, today=None):
     args = parser.parse_args(argv)
     today = today or datetime.now(timezone.utc).date()
     try:
-        entries = json.loads((Path(__file__).parents[1] / 'config/unavailable.json').read_text())
+        entries = json.loads(UNAVAILABLE.read_text())
         def execute(start, end):
             plan = (make_plan(start, end, SYMBOLS, TYPES, INTERVALS,
                               funding_start=date(2026, 5, 1), today=today)

@@ -79,6 +79,7 @@ def publish(target, item, archive, digest):
 def execute_plan(plan, data_root, fetch=urlopen):
     result = dict(timezone='UTC', outcome='failed', written=0, skipped=0, records=0,
                   missing=plan['missing'], unavailable=plan.get('unavailable', 0),
+                  not_yet_published=plan.get('not_yet_published', 0),
                   complete_days=[], settled_days=[])
     active_item = None
     completed = set()
@@ -138,7 +139,7 @@ def execute_plan(plan, data_root, fetch=urlopen):
                     result['complete_days'].append(day)
                 if all(item['target'] in completed or item['target'] in unavailable for item in items):
                     result['settled_days'].append(day)
-            result['outcome'] = 'incomplete' if (result['missing'] or result['unavailable']) else 'complete'
+            result['outcome'] = 'incomplete' if result['missing'] else 'complete'
     except Exception as error:
         result['error'] = str(error)
         if active_item is not None:
