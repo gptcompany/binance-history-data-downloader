@@ -16,9 +16,9 @@ def test_versioned_inventory_is_the_complete_cold_deployment_source():
     assert '--pull=never' in command and command[-1] == '--dry-run'
     assert (
         'ghcr.io/gptcompany/binance-downloader'
-        '@sha256:beca5d7b878a0e0889014080cbd4a47dccc4a46970b43cec1ff5f0e2ab6a34cf'
+        '@sha256:4493db80da9b0272aa85b0898caadf5ef973da7f603af0a555d4445ca6c9aa5c'
     ) in command
-    assert config['image_source_sha'] == 'd979c2c47d9a87f5e7d17a9a9ecc45299d836270'
+    assert config['image_source_sha'] == 'd6e799026693fb5f4a8def7009783ad987bcee4a'
     units = render_units(config, '/opt/binance-cold/' + config['image_source_sha'])
     assert len(units) == 4
     assert '03:30:00 UTC' in units['binance-cold.timer']
