@@ -10,13 +10,14 @@ read-only. The only data mount is the inventory's cold `data` directory.
 ## Immutable image provenance
 
 Build-only progressive-deploy run
-[42961958615](https://github.com/gptcompany/progressive-deploy/actions/runs/42961958615)
-succeeded on rerun from owner source `d979c2c47d9a87f5e7d17a9a9ecc45299d836270`.
+[47139026026](https://github.com/gptcompany/progressive-deploy/actions/runs/47139026026)
+succeeded from owner source `d6e799026693fb5f4a8def7009783ad987bcee4a`.
 Its published image is
-`ghcr.io/gptcompany/binance-downloader@sha256:beca5d7b878a0e0889014080cbd4a47dccc4a46970b43cec1ff5f0e2ab6a34cf`.
+`ghcr.io/gptcompany/binance-downloader@sha256:4493db80da9b0272aa85b0898caadf5ef973da7f603af0a555d4445ca6c9aa5c`.
 The `containerimage.digest` in the Build and push log confirms that digest.
-The source includes #18: metrics uses [start, end), sorts out-of-order rows,
-and preserves error context fields.
+The source includes #23: days after the observed publication delay wait as
+`not_yet_published`, declared upstream absences settle the cursor, and a new gap
+or an empty publication frontier still fails the run.
 The container runs as UID/GID 1000 (host user sam), with UTC explicit and
 `--pull=never`; B5 must provision that exact image before execution.
 
@@ -61,6 +62,12 @@ markPriceKlines and 2023-2024 bookDepth daily 404s (checked 2026-12-03), which
 settle the cursor, do not fail the run and are retried on subsequent runs. Days
 still inside the publication delay observed on the day before the cursor
 (`publication_lag` in the JSON line) are `not_yet_published` and wait for the next run.
+Known false alarm until host delivery is automated
+([network-infra#533](https://github.com/gptcompany/network-infra/issues/533)): the
+host still runs release `fa923637adf2380546ea6264090a8a6be2dade03`, built before #23,
+so the daily `binance-cold.service` exit 1 with `outcome=incomplete` there counts
+the unpublished last day as missing. It is not a data gap while the coverage is
+complete up to two days before the run.
 A filesystem lock, atomic CSV/manifest replacement and provenance plus actual
 CSV hash checks make reruns idempotent; existing CSV presence alone cannot skip.
 
