@@ -141,8 +141,10 @@ months hold it. Funding always starts at May 2026 and excludes the open month.
 `config/unavailable.json` lists the verified upstream absences with source and
 ascertainment date. These remain unavailable, never complete, and do not make the
 outcome incomplete; the run counts them separately from new missing files. An absent
-archive dated after the newest archive Binance has published in the same run is
-`not_yet_published`: it holds the cursor without failing. Later publication restores
+daily archive whose day closed no longer ago than the delay Binance showed publishing
+the day before the cursor (latest Last-Modified after that day's close) is
+`not_yet_published`: it holds the cursor without failing. Past that delay it is
+missing; with no published archive on that reference day the run fails. Later publication restores
 normal validation. Every other missing file blocks progress. Cursor state is strict
 UTC JSON, locked separately and atomically replaced with directory fsync.
 

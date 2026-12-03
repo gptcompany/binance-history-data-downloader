@@ -1,15 +1,18 @@
 """Resume closed UTC days, preserving declared absences and stopping at new gaps."""
 import argparse
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import fcntl
 import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 
-from backfill import INTERVALS, SYMBOLS, TYPES, make_plan
+from backfill import BASE, INTERVALS, SYMBOLS, TYPES, archive_key, make_plan
 from backfill_executor import ABSENCE_ID, execute_plan
 
 DATE = {'type': 'string', 'format': 'date'}
@@ -45,17 +48,57 @@ def classify_unavailable(plan, entries):
     for item in plan['files']:
         if item['source'] is None and tuple(item[key] for key in ABSENCE_ID) in known:
             item['status'] = 'unavailable'
-    # Binance publishes a closed day later; absence after its newest observed archive is
-    # awaited, while absence on or before it is a gap.
-    frontier = max((item['date'] for item in plan['files']
-                    if item['type'] != 'fundingRate' and item['source'] is not None), default='')
-    for item in plan['files']:
-        if (item['status'] == 'unpublished' and item['type'] != 'fundingRate'
-                and item['date'] > frontier):
-            item['status'] = 'not_yet_published'
+    count_statuses(plan)
+
+
+def count_statuses(plan):
     for count, status in (('missing', 'unpublished'), ('unavailable', 'unavailable'),
                           ('not_yet_published', 'not_yet_published')):
         plan[count] = sum(item['status'] == status for item in plan['files'])
+
+
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
+def last_modified(key):
+    """Only 404 means unpublished, as in head_size; outages and bad headers must fail."""
+    try:
+        with urlopen(Request(BASE + key, method='HEAD'), timeout=30) as response:
+            return parsedate_to_datetime(response.headers['Last-Modified'])
+    except HTTPError as error:
+        if error.code == 404:
+            return None
+        raise
+
+
+def closes(day):
+    return datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(), timezone.utc)
+
+
+def await_publication(plan, reference, modified, now):
+    """Defer absent days still inside the delay Binance showed publishing `reference`.
+
+    The delay is the latest Last-Modified among the reference day's daily archives after
+    that day closed. Without a published reference archive the wait has no bound: fail.
+    """
+    absent = [item for item in plan['files']
+              if item['status'] == 'unpublished' and item['type'] != 'fundingRate']
+    if not absent:
+        return None
+    day = reference.isoformat()
+    keys = [archive_key(symbol, kind, interval, day) for symbol in SYMBOLS
+            for kind in TYPES if kind != 'fundingRate'
+            for interval in (INTERVALS if kind in ('klines', 'markPriceKlines') else (None,))]
+    stamps = [stamp for stamp in map(modified, keys) if stamp is not None]
+    if not stamps:
+        raise ValueError(f'No published daily archive on {day} bounds the publication wait')
+    lag = max(stamps) - closes(day)
+    for item in absent:
+        if now - closes(item['date']) <= lag:
+            item['status'] = 'not_yet_published'
+    count_statuses(plan)
+    return {'reference': day, 'seconds': int(lag.total_seconds())}
 
 
 def run_cursor(data_root, initial, today, execute):
@@ -106,7 +149,8 @@ def main(argv=None, today=None):
     parser.add_argument('--initial-date', type=date.fromisoformat, required=True)
     parser.add_argument('--data-root', type=Path, required=True)
     args = parser.parse_args(argv)
-    today = today or datetime.now(timezone.utc).date()
+    now = utc_now()
+    today = today or now.date()
     try:
         entries = json.loads(UNAVAILABLE.read_text())
         def execute(start, end):
@@ -127,7 +171,10 @@ def main(argv=None, today=None):
                             plan['files'].append(item)
                             targets.add(item['target'])
             classify_unavailable(plan, entries)
+            lag = await_publication(plan, start - timedelta(days=1), last_modified, now)
             result = execute_plan(plan, args.data_root)
+            if lag is not None:
+                result['publication_lag'] = lag
             result['cursor_blocked'] = any(item['type'] == 'fundingRate' and
                                            item['source'] is None for item in plan['files'])
             return result

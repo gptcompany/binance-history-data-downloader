@@ -25,6 +25,9 @@ RESULT = {'type': 'object', 'additionalProperties': False,
               complete_days=DATES, settled_days=DATES, cursor={'type': 'string'},
               monthly_gaps={'type': 'array', 'items': MONTHLY_GAP},
               **{key: {'type': ['string', 'null']} for key in ('error_target', 'error_source', 'error_type')},
+              publication_lag={'type': 'object', 'additionalProperties': False,
+                               'required': ['reference', 'seconds'],
+                               'properties': dict(reference={'type': 'string'}, seconds=COUNTER)},
               cursor_blocked={'type': 'boolean'}, error={'type': 'string'}, finished_at={'type': 'string'})}
 RESULT['properties']['phase'] = {'enum': ['cursor']}
 FILE = {'type': 'object', 'additionalProperties': False,

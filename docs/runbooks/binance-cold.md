@@ -59,7 +59,8 @@ outcome `incomplete`. New missing files block the cursor. The inventory declares
 the October 8 bookDepth and October 28 BTCUSDT/ETHUSDT kline absences, the 2021
 markPriceKlines and 2023-2024 bookDepth daily 404s (checked 2026-12-03), which
 settle the cursor, do not fail the run and are retried on subsequent runs. Days
-after the newest published archive are `not_yet_published` and wait for the next run.
+still inside the publication delay observed on the day before the cursor
+(`publication_lag` in the JSON line) are `not_yet_published` and wait for the next run.
 A filesystem lock, atomic CSV/manifest replacement and provenance plus actual
 CSV hash checks make reruns idempotent; existing CSV presence alone cannot skip.
 
