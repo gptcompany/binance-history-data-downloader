@@ -101,3 +101,13 @@ def test_user_drift_requires_all_system_authorities_masked(tmp_path):
     )
     assert len(findings) == len(queried) // 2
     assert all(item.startswith("system authority:") for item in findings)
+
+
+def test_user_download_requires_explicit_cold_mount_before_start():
+    release = Path("/opt/binance-cold") / ("a" * 40)
+    units = render_units(CONFIG, release, user=True)
+    service = units["binance-cold.service"]
+    header = service.split("[Service]", 1)[0]
+    assert f"AssertPathIsMountPoint={CONFIG['cold_root']}\n" in header
+    assert "ConditionPathIsMountPoint=" not in service
+    assert "AssertPathIsMountPoint=" not in units["binance-cold-drift.service"]
