@@ -53,7 +53,8 @@ def render_units(config, release, user=False):
                        'Requires=docker.service', 'After=docker.service network-online.target',
                        'Wants=network-online.target']
         bootstrap = ("import subprocess,sys;sys.argv=" +
-                     repr(['cold_snapshot', release, sha, action, release] +
+                     repr(['cold_snapshot', release, sha] + (['--'] if user else []) +
+                          [action, release] +
                           (['--user'] if user else [])) +
                      ";exec(subprocess.check_output(" +
                      repr(git_command(release, 'show', sha + ':scripts/cold_snapshot.py')) + "))")
