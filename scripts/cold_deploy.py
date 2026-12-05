@@ -48,6 +48,8 @@ def render_units(config, release, user=False):
     for name, action, clock in [('binance-cold', 'run', '03:30'),
                                 ('binance-cold-drift', 'drift', '03:00')]:
         header = ['[Unit]', f'Description=Binance historical cold {action}']
+        if action == 'run' and user:
+            header += [f"AssertPathIsMountPoint={config['cold_root']}"]
         if action == 'run' and not user:
             header += [f"RequiresMountsFor={config['cold_root']}",
                        'Requires=docker.service', 'After=docker.service network-online.target',

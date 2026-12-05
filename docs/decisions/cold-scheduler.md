@@ -196,8 +196,12 @@ The C7 operator mandate permits one privileged bootstrap by the chief of staff;
 subsequent pinned releases run through the systemd user manager as sam.
 `--user` selects that manager and defaults the unit directory to
 `~/.config/systemd/user`. The existing system-manager mode remains the default.
-User services omit system Docker/mount dependencies and User=; the cold mount,
-Docker access and persistent user manager are bootstrap prerequisites. Docker
+User services omit system Docker/mount dependencies and User=. The download
+unit asserts that the configured cold root is a mount point before starting,
+using `AssertPathIsMountPoint=` in `[Unit]`: an absent mount fails the start job
+visibly instead of silently skipping it or allowing writes to the root filesystem.
+The explicit cold mount, Docker access and persistent user manager remain bootstrap
+prerequisites. Docker
 still binds only the owner's configured cold root and uses the pinned digest.
 Both user actions use `flock --nonblock %t/binance-cold.lock`; delivery acquires
 that same lock before changing units. Contention fails visibly without mutation.
