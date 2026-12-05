@@ -12,8 +12,8 @@ LEGACY = [name + suffix for name in ('binance-sync', 'binance-sync-docker')
 PROPERTIES = {'FragmentPath', 'DropInPaths', 'NeedDaemonReload', 'ActiveState', 'UnitFileState'}
 
 
-def manager_state(name):
-    result = subprocess.run(['/usr/bin/systemctl', 'show', name,
+def manager_state(name, user=False):
+    result = subprocess.run(['/usr/bin/systemctl'] + (['--user'] if user else []) + ['show', name,
                              '--property=' + ','.join(sorted(PROPERTIES))],
                             capture_output=True, text=True, check=True)
     parser = ConfigParser(interpolation=None)
@@ -25,9 +25,9 @@ def manager_state(name):
     return state
 
 
-def install(config, release, unit_directory):
+def install(config, release, unit_directory, user=False):
     directory = Path(unit_directory)
-    rendered = render_units(config, release)
+    rendered = render_units(config, release, user=user)
     directory.mkdir(parents=True, exist_ok=True)
     for name, text in rendered.items():
         with NamedTemporaryFile(dir=directory, delete=False) as temporary:
@@ -49,15 +49,18 @@ def install(config, release, unit_directory):
     # No daemon-reload, enable, start or stop: B5 reconciles runtime after merge.
 
 
-def drift(config, release, approved, unit_directory, query=manager_state):
+def drift(config, release, approved, unit_directory, query=None, user=False,
+          system_query=manager_state):
     release, approved, directory = Path(release), Path(approved), Path(unit_directory)
+    query = query or (lambda name: manager_state(name, user=user))
     findings = []
     for source in approved.rglob('*'):
         if source.is_file():
             target = release / source.relative_to(approved)
             if target.is_symlink() or not target.is_file() or target.read_bytes() != source.read_bytes():
                 findings.append('source bytes: ' + str(source.relative_to(approved)))
-    for name, text in render_units(config, release).items():
+    rendered = render_units(config, release, user=user)
+    for name, text in rendered.items():
         target = directory / name
         if target.is_symlink() or not target.is_file() or target.read_bytes() != text.encode():
             findings.append('unit bytes: ' + name)
@@ -72,4 +75,11 @@ def drift(config, release, approved, unit_directory, query=manager_state):
         state = query(name)
         if state['UnitFileState'] != 'masked' or state['ActiveState'] != 'inactive':
             findings.append('legacy authority: ' + name)
+    if user:
+        for name in LEGACY + list(rendered):
+            state = system_query(name)
+            if (state['UnitFileState'] != 'masked' or state['ActiveState'] != 'inactive' or
+                    state['FragmentPath'] != '/dev/null' or state['DropInPaths'] or
+                    state['NeedDaemonReload'] != 'no'):
+                findings.append('system authority: ' + name)
     return findings

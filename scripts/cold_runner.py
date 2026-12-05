@@ -47,11 +47,15 @@ def main(argv=None, approved=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['install', 'drift', 'run', 'backfill'])
     parser.add_argument('release', type=Path)
-    parser.add_argument('--unit-directory', type=Path, default=Path('/etc/systemd/system'))
+    parser.add_argument('--unit-directory', type=Path)
+    parser.add_argument('--user', action='store_true', help='Use the unprivileged systemd user manager')
     parser.add_argument('--start-date', type=date.fromisoformat)
     parser.add_argument('--end-date', type=date.fromisoformat)
     parser.add_argument('--dry-run', action='store_true')
     args = parser.parse_args(argv)
+    args.unit_directory = args.unit_directory or (
+        Path.home() / '.config/systemd/user' if args.user else Path('/etc/systemd/system'))
+    scope = {'user': True} if args.user else {}
     approved = approved or Path(__file__).parents[1]
     result = dict(timezone='UTC', outcome='complete', written=0, skipped=0,
                   records=0, missing=0, unavailable=0, phase='preflight', counts_status='not_started')
@@ -60,9 +64,9 @@ def main(argv=None, approved=None):
             raise ValueError('Only backfill supports dry-run')
         config = inventory(json.loads((approved / 'deploy/cold.json').read_text()))
         if args.action == 'install':
-            install(config, args.release, args.unit_directory)
+            install(config, args.release, args.unit_directory, **scope)
         else:
-            findings = drift(config, args.release, approved, args.unit_directory)
+            findings = drift(config, args.release, approved, args.unit_directory, **scope)
             if findings:
                 result.update(outcome='failed', findings=findings)
             elif args.action != 'drift':

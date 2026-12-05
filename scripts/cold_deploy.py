@@ -38,7 +38,7 @@ def inventory(config):
     return config
 
 
-def render_units(config, release):
+def render_units(config, release, user=False):
     config = inventory(config)
     release = safe_path(release)
     sha = PurePosixPath(release).name
@@ -48,17 +48,23 @@ def render_units(config, release):
     for name, action, clock in [('binance-cold', 'run', '03:30'),
                                 ('binance-cold-drift', 'drift', '03:00')]:
         header = ['[Unit]', f'Description=Binance historical cold {action}']
-        if action == 'run':
+        if action == 'run' and user:
+            header += [f"AssertPathIsMountPoint={config['cold_root']}"]
+        if action == 'run' and not user:
             header += [f"RequiresMountsFor={config['cold_root']}",
                        'Requires=docker.service', 'After=docker.service network-online.target',
                        'Wants=network-online.target']
         bootstrap = ("import subprocess,sys;sys.argv=" +
-                     repr(['cold_snapshot', release, sha, action, release]) +
+                     repr(['cold_snapshot', release, sha] + (['--'] if user else []) +
+                          [action, release] +
+                          (['--user'] if user else [])) +
                      ";exec(subprocess.check_output(" +
                      repr(git_command(release, 'show', sha + ':scripts/cold_snapshot.py')) + "))")
+        prefix = '/usr/bin/flock --nonblock %t/binance-cold.lock ' if user else ''
         units[name + '.service'] = '\n'.join(header + [
-            '', '[Service]', 'Type=oneshot', f"User={config['user']}", 'Environment=TZ=UTC',
-            f'ExecStart={release}/.venv/bin/python -I -c "{bootstrap}"',
+            '', '[Service]', 'Type=oneshot'] + ([] if user else [f"User={config['user']}"]) + [
+            'Environment=TZ=UTC',
+            f'ExecStart={prefix}{release}/.venv/bin/python -I -c "{bootstrap}"',
             'TimeoutStartSec=infinity', 'StandardOutput=journal', 'StandardError=journal', ''])
         units[name + '.timer'] = '\n'.join([
             '[Unit]', f'Description=Binance historical cold {action} UTC', '', '[Timer]',
