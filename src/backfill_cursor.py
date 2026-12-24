@@ -72,16 +72,34 @@ def last_modified(key):
         raise
 
 
-def closes(day):
-    return datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(), timezone.utc)
+def closes(period):
+    """End of a UTC day (YYYY-MM-DD) or month (YYYY-MM)."""
+    if len(period) == 7:
+        following = (date.fromisoformat(period + '-01') + timedelta(days=31)).replace(day=1)
+    else:
+        following = date.fromisoformat(period) + timedelta(days=1)
+    return datetime.combine(following, time(), timezone.utc)
+
+
+def defer_within_lag(plan, absent, reference, keys, modified, now):
+    """Defer absent periods still inside the delay Binance showed publishing `reference`.
+
+    The delay is the latest Last-Modified among the reference period's archives after
+    that period closed. Without a published reference archive the wait has no bound: fail.
+    """
+    stamps = [stamp for stamp in map(modified, keys) if stamp is not None]
+    if not stamps:
+        raise ValueError(f'No published archive for {reference} bounds the publication wait')
+    lag = max(stamps) - closes(reference)
+    for item in absent:
+        if now - closes(item['date']) <= lag:
+            item['status'] = 'not_yet_published'
+    count_statuses(plan)
+    return {'reference': reference, 'seconds': int(lag.total_seconds())}
 
 
 def await_publication(plan, reference, modified, now):
-    """Defer absent days still inside the delay Binance showed publishing `reference`.
-
-    The delay is the latest Last-Modified among the reference day's daily archives after
-    that day closed. Without a published reference archive the wait has no bound: fail.
-    """
+    """Apply the publication wait to daily series, bounded by the `reference` day."""
     absent = [item for item in plan['files']
               if item['status'] == 'unpublished' and item['type'] != 'fundingRate']
     if not absent:
@@ -90,15 +108,22 @@ def await_publication(plan, reference, modified, now):
     keys = [archive_key(symbol, kind, interval, day) for symbol in SYMBOLS
             for kind in TYPES if kind != 'fundingRate'
             for interval in (INTERVALS if kind in ('klines', 'markPriceKlines') else (None,))]
-    stamps = [stamp for stamp in map(modified, keys) if stamp is not None]
-    if not stamps:
-        raise ValueError(f'No published daily archive on {day} bounds the publication wait')
-    lag = max(stamps) - closes(day)
-    for item in absent:
-        if now - closes(item['date']) <= lag:
-            item['status'] = 'not_yet_published'
-    count_statuses(plan)
-    return {'reference': day, 'seconds': int(lag.total_seconds())}
+    return defer_within_lag(plan, absent, day, keys, modified, now)
+
+
+def await_funding(plan, modified, now):
+    """Apply the same wait to monthly funding, bounded by the month before the last closed one.
+
+    Only the last closed month can still be awaited: older absences stay missing.
+    """
+    closed = now.date().replace(day=1) - timedelta(days=1)
+    absent = [item for item in plan['files'] if item['status'] == 'unpublished'
+              and item['type'] == 'fundingRate' and item['date'] == f'{closed:%Y-%m}']
+    if not absent:
+        return None
+    reference = f'{closed.replace(day=1) - timedelta(days=1):%Y-%m}'
+    keys = [archive_key(symbol, 'fundingRate', None, reference, True) for symbol in SYMBOLS]
+    return defer_within_lag(plan, absent, reference, keys, modified, now)
 
 
 def run_cursor(data_root, initial, today, execute):
@@ -172,9 +197,12 @@ def main(argv=None, today=None):
                             targets.add(item['target'])
             classify_unavailable(plan, entries)
             lag = await_publication(plan, start - timedelta(days=1), last_modified, now)
+            funding_lag = await_funding(plan, last_modified, now)
             result = execute_plan(plan, args.data_root)
             if lag is not None:
                 result['publication_lag'] = lag
+            if funding_lag is not None:
+                result['funding_publication_lag'] = funding_lag
             result['cursor_blocked'] = any(item['type'] == 'fundingRate' and
                                            item['source'] is None for item in plan['files'])
             return result
