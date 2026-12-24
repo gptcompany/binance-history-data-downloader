@@ -10,12 +10,13 @@ read-only. The only data mount is the inventory's cold `data` directory.
 ## Immutable image provenance
 
 Build-only progressive-deploy run
-[47139026026](https://github.com/gptcompany/progressive-deploy/actions/runs/47139026026)
-succeeded from owner source `d6e799026693fb5f4a8def7009783ad987bcee4a`.
+[51519069947](https://github.com/gptcompany/progressive-deploy/actions/runs/51519069947)
+succeeded from owner source `9af4394dba989d353759d302b0c5ad65513db314`.
 Its published image is
-`ghcr.io/gptcompany/binance-downloader@sha256:4493db80da9b0272aa85b0898caadf5ef973da7f603af0a555d4445ca6c9aa5c`.
+`ghcr.io/gptcompany/binance-downloader@sha256:be39a53117531c0288bae81a4ee186173970f84f56bfe26aef58b2ad9e20d9f5`.
 The `containerimage.digest` in the Build and push log confirms that digest.
-The source includes #23: days after the observed publication delay wait as
+The source includes #27: the unpublished funding of the last closed month waits, and
+days after the observed publication delay wait as
 `not_yet_published`, declared upstream absences settle the cursor, and a new gap
 or an empty publication frontier still fails the run.
 The container runs as UID/GID 1000 (host user sam), with UTC explicit and
@@ -65,12 +66,12 @@ still inside the publication delay observed on the day before the cursor
 The monthly funding of the last closed month waits the same way, bounded by the delay
 observed on the month before it (`funding_publication_lag`); it holds the cursor until
 published. Any older absent funding month is `missing`.
-Known false alarm until host delivery is automated
+Known false alarm until the operator delivers this release
 ([network-infra#533](https://github.com/gptcompany/network-infra/issues/533)): the
-host still runs release `fa923637adf2380546ea6264090a8a6be2dade03`, built before #23,
-so the daily `binance-cold.service` exit 1 with `outcome=incomplete` there counts
-the unpublished last day as missing. It is not a data gap while the coverage is
-complete up to two days before the run.
+host runs release `a8a5dcce3632e4f607ca7ecd7a2c87c0503cf991` in system units, whose
+image predates #27, so the 03:30Z `binance-cold.service` run on the first of a month
+exits 1 with `outcome=incomplete missing=2` for the monthly funding not yet published.
+It is not a data gap if both archives are there on the following run.
 A filesystem lock, atomic CSV/manifest replacement and provenance plus actual
 CSV hash checks make reruns idempotent; existing CSV presence alone cannot skip.
 
