@@ -62,6 +62,9 @@ markPriceKlines and 2023-2024 bookDepth daily 404s (checked 2026-12-03), which
 settle the cursor, do not fail the run and are retried on subsequent runs. Days
 still inside the publication delay observed on the day before the cursor
 (`publication_lag` in the JSON line) are `not_yet_published` and wait for the next run.
+The monthly funding of the last closed month waits the same way, bounded by the delay
+observed on the month before it (`funding_publication_lag`); it holds the cursor until
+published. Any older absent funding month is `missing`.
 Known false alarm until host delivery is automated
 ([network-infra#533](https://github.com/gptcompany/network-infra/issues/533)): the
 host still runs release `fa923637adf2380546ea6264090a8a6be2dade03`, built before #23,

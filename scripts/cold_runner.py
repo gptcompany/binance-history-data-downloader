@@ -17,6 +17,8 @@ MONTHLY_GAP = {'type': 'object', 'additionalProperties': False,
                'properties': dict(target={'type': 'string'}, source={'type': 'string'},
                                   status={'enum': ['missing', 'unavailable']},
                                   reason={'type': 'string'})}
+LAG = {'type': 'object', 'additionalProperties': False, 'required': ['reference', 'seconds'],
+       'properties': dict(reference={'type': 'string'}, seconds=COUNTER)}
 RESULT = {'type': 'object', 'additionalProperties': False,
           'required': ['timezone', 'outcome', 'written', 'skipped', 'records', 'missing'],
           'properties': dict(timezone={'const': 'UTC'}, outcome={'enum': ['complete', 'incomplete', 'failed']},
@@ -25,9 +27,7 @@ RESULT = {'type': 'object', 'additionalProperties': False,
               complete_days=DATES, settled_days=DATES, cursor={'type': 'string'},
               monthly_gaps={'type': 'array', 'items': MONTHLY_GAP},
               **{key: {'type': ['string', 'null']} for key in ('error_target', 'error_source', 'error_type')},
-              publication_lag={'type': 'object', 'additionalProperties': False,
-                               'required': ['reference', 'seconds'],
-                               'properties': dict(reference={'type': 'string'}, seconds=COUNTER)},
+              publication_lag=LAG, funding_publication_lag=LAG,
               cursor_blocked={'type': 'boolean'}, error={'type': 'string'}, finished_at={'type': 'string'})}
 RESULT['properties']['phase'] = {'enum': ['cursor']}
 FILE = {'type': 'object', 'additionalProperties': False,
